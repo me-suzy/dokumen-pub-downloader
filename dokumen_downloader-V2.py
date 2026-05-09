@@ -138,6 +138,83 @@ def normalize_url(url):
     return f"{p.scheme}://{p.netloc}{path}"
 
 
+def url_slug(url):
+    """Extract the book slug from a dokumen.pub URL.
+
+    Example:
+        https://dokumen.pub/the-oxford-handbook-of-ecclesiology-...-0199645833.html
+        -> the-oxford-handbook-of-ecclesiology-...-0199645833
+    """
+    if not url:
+        return ""
+    p = urlparse(url)
+    name = p.path.rstrip("/").split("/")[-1]
+    return re.sub(r"\.html?$", "", name, flags=re.IGNORECASE).lower()
+
+
+# ISBN-13 (97[89] + 10 digits) and ISBN-10 (9 digits + check digit/X)
+_ISBN13_RE = re.compile(r"97[89]\d{10}")
+_ISBN10_RE = re.compile(r"\d{9}[\dx]")
+
+
+def book_signature(text):
+    """Return the set of ISBN-like identifiers found in `text`.
+
+    Two URL/filename pairs that share at least one ISBN are the same book even
+    if the rest of the slug differs (suggestion variants, manual downloads,
+    different listing IDs, etc.).
+    """
+    if not text:
+        return set()
+    s = text.lower()
+    return set(_ISBN13_RE.findall(s)) | set(_ISBN10_RE.findall(s))
+
+
+def _strip_dokumen_filename_decorations(stem):
+    """Trim site-added prefixes/suffixes from a downloaded filename's stem.
+
+    Matches both the script's renamed files and manually-downloaded files like
+    `dokumen.pub_<slug>.pdf` or `<slug>_compress.pdf`.
+    """
+    s = stem.lower()
+    s = re.sub(r"^dokumen\.pub_", "", s)
+    s = re.sub(r"_compress(_partea\d+)?$", "", s)
+    return s
+
+
+def find_existing_pdf_for_url(pdf_dir, canonical_url):
+    """If any PDF in pdf_dir is for the same book as canonical_url, return
+    (path, reason). Otherwise return None.
+
+    Match strategies in descending order of confidence:
+      1. ISBN overlap between URL slug and any filename — most reliable.
+      2. Full URL slug appears as substring in a filename — catches manual
+         downloads saved as `dokumen.pub_<slug>.pdf`.
+      3. A filename's slug appears as substring in the URL slug — catches
+         the case where we already have the canonical short URL on disk and
+         we're now seeing a longer suggestion variant of the same book.
+    """
+    canon_slug = url_slug(canonical_url)
+    canon_isbns = book_signature(canon_slug)
+
+    for p in pdf_dir.glob("*.pdf"):
+        name_lower = p.name.lower()
+        stem_clean = _strip_dokumen_filename_decorations(p.stem)
+
+        if canon_isbns and (canon_isbns & book_signature(stem_clean)):
+            return p, "ISBN match"
+
+        # require ≥20 chars on the URL slug to avoid generic-substring traps
+        if canon_slug and len(canon_slug) >= 20 and canon_slug in name_lower:
+            return p, "URL slug in filename"
+
+        # likewise on the filename side; only trust long, specific stems
+        if stem_clean and len(stem_clean) >= 30 and stem_clean in canon_slug:
+            return p, "filename slug in URL"
+
+    return None
+
+
 def normalize_title(title):
     """Lowercase + collapse whitespace + strip punctuation so two URL slugs of
     the same book compare equal regardless of formatting (the page <title> can
@@ -655,6 +732,17 @@ class AlreadyDownloaded(Exception):
 def process_book(driver, url, state):
     canonical = normalize_url(url)
     print(f"\n=== {canonical}")
+
+    # ---- EARLIEST DEDUP: scan pdfs/ by URL slug + ISBN ----
+    # Catches files dropped into pdfs/ outside the script (manual downloads
+    # named like `dokumen.pub_<slug>.pdf`, files copied from another machine,
+    # etc.) so we never re-download something already on disk. Done before
+    # opening Chrome on the page, to save the page-load.
+    existing = find_existing_pdf_for_url(PDF_DIR, canonical)
+    if existing is not None:
+        path_existing, reason = existing
+        raise AlreadyDownloaded(f"{reason}: {path_existing.name}")
+
     goto(driver, canonical)
 
     title = get_book_title(driver)         # h1, used for the filename
