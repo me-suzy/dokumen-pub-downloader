@@ -1,0 +1,27 @@
+# downloaded PDFs (user request: keep them out of the repo)
+pdfs/
+
+# in-progress Chrome downloads
+*.crdownload
+*.tmp
+
+# manual archives / zips of the project
+*.zip
+
+# state-file noise
+state.json.tmp
+state.*.bak.json
+state.unreadable.bak.json
+
+# python bytecode
+__pycache__/
+*.py[cod]
+*.pyo
+
+# editor / OS scratch
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
